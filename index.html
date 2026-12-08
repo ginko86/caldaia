@@ -212,6 +212,21 @@ ol.passi li{padding:5px 0}
 .semaforo b{display:block;font-size:1.1rem}
 .verde-piccolo{font-size:.9rem;color:var(--tenue);margin:-4px 2px 8px;display:flex;align-items:center;gap:8px}
 .verde-piccolo i{width:10px;height:10px;border-radius:50%;background:var(--ok);display:inline-block}
+/* 1.7.2: riga "Esterno" (ultimo blocco del logger) in cima alla pagina Oggi.
+   Gli elementi non si spezzano ma vanno a capo interi: con il carattere grande o lo
+   zoom l'ora scende sotto invece di uscire dallo schermo. Grigia: l'ora sempre sotto. */
+.esterno{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:10px;row-gap:2px;min-width:0;background:var(--scheda);
+  box-shadow:var(--ombra);border-radius:14px;padding:7px 14px;margin:2px 0 12px;line-height:1.2}
+.esterno>span{white-space:nowrap}
+.esterno .et{font-size:.85rem;color:var(--tenue);font-weight:600}
+.esterno .t{font-size:1.3rem;font-weight:800;color:var(--inchiostro)}
+.esterno .ur{font-size:1.05rem;font-weight:700;color:var(--inchiostro)}
+.esterno .ora{margin-left:auto;font-size:.85rem;color:var(--tenue)}
+.esterno.vecchio{background:transparent;box-shadow:none;border:1px dashed var(--linea);padding:6px 13px}
+.esterno.vecchio .t,.esterno.vecchio .ur{color:var(--tenue);font-weight:600}
+.esterno.vecchio .ora{flex-basis:100%;text-align:right;font-weight:600}
+@media (max-width:359px){.esterno{column-gap:8px;padding:7px 11px}.esterno .t{font-size:1.15rem}.esterno .ur{font-size:.95rem}
+  .esterno .et{font-size:.78rem}.esterno .ora{font-size:.8rem}.esterno.vecchio{padding:6px 10px}.esterno.vecchio .ora{font-size:.85rem}}
 .passo{background:var(--carta);border-radius:14px;padding:12px;margin-top:12px}
 .passo .btn{margin-top:10px}
 .fonte{font-size:.75rem;color:var(--tenue);margin-top:6px}
@@ -286,8 +301,11 @@ ol.passi li{padding:5px 0}
 
 <script type="module">
 /* =====================================================================
- *  CALDAIA CASA SOLAROLI – app (versione 1.7.1, novembre 2026)
- *  Parla con lo script Google "Caldaia" (Codice.js 1.7.1).
+ *  CALDAIA CASA SOLAROLI – app (versione 1.7.2, dicembre 2026)
+ *  Parla con lo script Google "Caldaia" (Codice.js 1.7.2).
+ *  1.7.2: riga "Esterno" in cima alla pagina Oggi: temperatura e umidità dell'ultimo
+ *       blocco da 10 minuti del logger in giardino, con la sua ora; grigia dopo
+ *       30 minuti ("ultimo dato"), nascosta dopo 6 ore. Solo da guardare.
  *  1.7.1: "Rimanda la pulizia" per l'amministratore, nella pagina Pulizia durante
  *       "Pulizia vicina": +10, +20 o +30 sacchi, nota facoltativa.
  *  1.7: sbancalamento. Riquadro nella pagina Oggi (proposta da rispondere,
@@ -308,7 +326,7 @@ ol.passi li{padding:5px 0}
  *       non entrano nel consumo; totali della stagione nella pagina Pellet.
  *  Nessun dato segreto qui dentro: la chiave privata resta nello script.
  * ===================================================================== */
-const APP_VER = '1.7.1';
+const APP_VER = '1.7.2';
 const MAX_TAG = 25;            // lunghezza massima di una destinazione scritta con "Altro"
 const TAG_VISIBILI = 6;        // oltre alle fisse, quanti tag recenti mostrare come pulsanti
 const MAX_PRELIEVO = 10;       // sacchi portati via scelti con i pulsanti (lo script ne accetta fino a 30)
@@ -748,12 +766,36 @@ function bannerDati() {
   return h;
 }
 
+/* ---------- 1.7.2: TEMPERATURA ESTERNA ----------
+ * e = { t, ur, fine } dallo script (media dell'ultimo blocco da 10 minuti del logger,
+ * fine del blocco in millisecondi) oppure null. Normale fino a 30 minuti dalla fine
+ * del blocco, poi grigia con "ultimo dato", oltre 6 ore niente. L'età si conta con
+ * l'orologio del telefono: senza campo la riga diventa grigia da sola. */
+const ESTERNO_GRIGIO_MIN = 30;
+const ESTERNO_NASCOSTO_ORE = 6;
+function rigaEsterno(e, adesso) {
+  if (!e || typeof e.t !== 'number' || !isFinite(e.t) || typeof e.fine !== 'number') return '';
+  const eta = Math.max(0, adesso - e.fine);              // orologio del telefono un po' indietro: età 0
+  if (eta > ESTERNO_NASCOSTO_ORE * 3600000) return '';
+  const vecchio = eta > ESTERNO_GRIGIO_MIN * 60000;
+  const t = Math.round(e.t * 10) / 10;                   // −0,04 diventa 0,0 senza segno
+  const tTesto = (t < 0 ? '\u2212' : '') + Math.abs(t).toFixed(1).replace('.', ',') + ' °C';
+  const urTesto = typeof e.ur === 'number' && isFinite(e.ur) ? Math.round(e.ur) + ' %' : '';
+  const d = new Date(e.fine), k = chiaveLocale(d), a = new Date(adesso);
+  const ieri = chiaveLocale(new Date(a.getFullYear(), a.getMonth(), a.getDate() - 1));   // sul calendario: giusto anche con l'ora legale
+  const giorno = k === chiaveLocale(a) ? '' : k === ieri ? 'ieri ' : d.getDate() + '/' + (d.getMonth() + 1) + ' ';
+  // grigia: "ultimo dato ieri 23:50" va a capo sotto i valori, a grandezza normale
+  const ora = vecchio ? 'ultimo dato ' + giorno + oraLocale(d) : 'ore ' + oraLocale(d);
+  return `<section class="esterno${vecchio ? ' vecchio' : ''}"><span class="et">Esterno</span><span class="t">${esc(tTesto)}</span>` +
+    (urTesto ? `<span class="ur">${esc(urTesto)}</span>` : '') + `<span class="ora">${esc(ora)}</span></section>`;
+}
+
 /* ---------- OGGI ---------- */
 function paginaOggi(v) {
   const oggi = oggiK();
   const corrente = turnoDel(v.turni, oggi);
   const primo = (v.turni || [])[0];
-  let h = bannerDati();
+  let h = rigaEsterno(v.esterno, Date.now()) + bannerDati();   // 1.7.2: sempre in cima
   h += semaforoOggi(v);                                    // 1.6: solo se giallo
   h += riquadroSbancOggi(v);                               // 1.7: solo se chiede un'azione
 
