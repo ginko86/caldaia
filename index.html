@@ -326,7 +326,7 @@ ol.passi li{padding:5px 0}
  *       non entrano nel consumo; totali della stagione nella pagina Pellet.
  *  Nessun dato segreto qui dentro: la chiave privata resta nello script.
  * ===================================================================== */
-const APP_VER = '1.7.2';
+const APP_VER = '1.8';
 const MAX_TAG = 25;            // lunghezza massima di una destinazione scritta con "Altro"
 const TAG_VISIBILI = 6;        // oltre alle fisse, quanti tag recenti mostrare come pulsanti
 const MAX_PRELIEVO = 10;       // sacchi portati via scelti con i pulsanti (lo script ne accetta fino a 30)
@@ -662,7 +662,15 @@ function vista() {
       applicaPuliziaInCoda(v.pulizia, o);                  // 1.6
     }
   }
-  if (v.sacchi.media > 0) v.sacchi.giorniRestanti = Math.round(v.sacchi.locale / v.sacchi.media * 10) / 10;
+  // 1.8: i giorni seguono il consumo calcolato dallo script (modello o media)
+  const perGiorno = (sacchi, giorni, media) => giorni > 0 && sacchi > 0 ? sacchi / giorni : media;
+  const p70 = S.sacchiPerPallet || 70, o = S.sacchi;
+  const ritmo = perGiorno(o.locale, o.giorniRestanti, o.media);
+  if (ritmo > 0 && v.sacchi.locale !== o.locale) v.sacchi.giorniRestanti = Math.round(v.sacchi.locale / ritmo * 10) / 10;
+  const tutti = x => x.locale + Math.max(0, x.pallet) * p70;
+  const ritmoTot = perGiorno(tutti(o), o.giorniTotali, o.media);
+  if (o.giorniTotali != null && tutti(v.sacchi) !== tutti(o)) v.sacchi.giorniTotali = Math.round(tutti(v.sacchi) / ritmoTot * 10) / 10;
+  if (coda().some(x => x.azione === 'carico')) v.serbatoio = null;    // carico non ancora inviato: l'ora non vale più
   v.carichiOggi.sort((a, b) => a.ora.localeCompare(b.ora));
   return v;
 }
@@ -791,6 +799,26 @@ function rigaEsterno(e, adesso) {
 }
 
 /* ---------- OGGI ---------- */
+/* 1.8: "Serbatoio pieno fino a circa…"; niente riga se l'ora è passata o la caldaia non è in funzione */
+function rigaSerbatoio(v) {
+  const s = v.serbatoio;
+  if (!s || !v.caldaiaAccesa || (v.pulizia && v.pulizia.semaforo && v.pulizia.semaforo !== 'verde')) return '';
+  if (new Date(s.giorno + 'T' + s.ora + ':00') <= new Date()) return '';
+  const oggi = oggiK(), tra = diffG(oggi, s.giorno);
+  const quando = tra === 0 ? 'oggi' : tra === 1 ? 'domani' : GGL[dk(s.giorno).getUTCDay()];
+  return `<div class="banner info"><span>🔥</span><div class="testo">Serbatoio pieno fino a circa le ${Number(s.ora.slice(0, 2))} di ${esc(quando)}</div></div>`;
+}
+
+/* 1.8: quanti sacchi avanzano o mancano a fine stagione, sugli inverni passati */
+function schedaStagione(st) {
+  if (!st) return '';
+  const riga = (nome, c, sotto) => `<tr><td>${nome}${sotto ? `<div class="tenue piccolo">${sotto}</div>` : ''}</td>
+    <td${c.saldo < 0 ? ' style="color:var(--errore)"' : ''}><b>${c.saldo < 0 ? 'mancano ' + (-c.saldo) : 'avanzano ' + c.saldo} sacchi</b></td></tr>`;
+  return `<section class="scheda"><h2>Fine stagione</h2>
+    <p class="tenue piccolo">Fino al ${esc(fmtG(st.fino, false))}, con locale e pallet fuori, tolti i sacchi per Romano e saletta. Calcolo del ${esc(fmtG(st.del, false))}.</p>
+    <table class="dati">${riga('Inverno mite', st.mite)}${riga('Più frequente', st.frequente, esc(st.quanti) + ' inverni su ' + esc(st.su))}${riga('Inverno freddo', st.freddo)}</table></section>`;
+}
+
 function paginaOggi(v) {
   const oggi = oggiK();
   const corrente = turnoDel(v.turni, oggi);
@@ -820,6 +848,8 @@ function paginaOggi(v) {
       <div class="date">fino a ${esc(fmtG(primo.al))} · i turni partono ${esc(GGL[dk(primo.dal).getUTCDay()])} ${esc(fmtG(primo.dal, false))}</div>
       ${isMio(primo.appartamento) ? '<span class="tuo">Tocca a te</span>' : ''}</section>`;
   }
+
+  h += rigaSerbatoio(v);                                    // 1.8
 
   // Richieste di sostituzione degli altri
   for (const s of v.scambi || []) {
@@ -1063,15 +1093,17 @@ function paginaPellet(v) {
   const s = v.sacchi;
   const perPallet = v.sacchiPerPallet || 70;
   const fuori = Math.max(0, s.pallet) * perPallet;
-  const totGiorni = s.media > 0 ? Math.floor((s.locale + fuori) / s.media) : null;
+  const totGiorni = s.giorniTotali != null ? Math.floor(s.giorniTotali) : s.media > 0 ? Math.floor((s.locale + fuori) / s.media) : null;
+  const comeStimato = s.giorniTotali != null ? 'al consumo previsto' : 'al consumo attuale';
   let h = bannerDati() + sezioneSbancPellet(v) + schedaSerbatoio(v, false);   // 1.7: sbancalamento in alto
   h += `<section class="scheda">
     <div class="griglia2">
       <div class="cella"><div class="tenue piccolo">Consumo medio</div><div class="val">${esc(String(s.media).replace('.', ','))}</div><div class="tenue piccolo">sacchi al giorno · ${esc(s.fonteMedia)}</div></div>
       <div class="cella"><div class="tenue piccolo">Pallet fuori</div><div class="val">${esc(s.pallet)}</div><div class="tenue piccolo">${esc(fuori)} sacchi</div></div>
     </div>
-    ${totGiorni != null ? `<p style="margin-top:12px">In tutto, locale più pallet: <b>${esc(s.locale + fuori)} sacchi</b>, circa <b>${esc(totGiorni)} giorni</b> al consumo attuale.</p>` : ''}
+    ${totGiorni != null ? `<p style="margin-top:12px">In tutto, locale più pallet: <b>${esc(s.locale + fuori)} sacchi</b>, circa <b>${esc(totGiorni)} giorni</b> ${comeStimato}.</p>` : ''}
   </section>
+  ${schedaStagione(v.stagione)}
   <section class="scheda">
     <h2>Avete portato dentro un pallet?</h2>
     <p class="tenue">Prima si contano i sacchi interi rimasti, poi si registra il pallet: ogni pallet aggiunge ${esc(perPallet)} sacchi.</p>
@@ -1521,6 +1553,17 @@ const gruppo = (nome, valori, scelto, cls) => `<div class="scelta ${cls || 'giud
   `<button data-valore="${esc(x)}" aria-pressed="${x === scelto}">${esc(x)}</button>`).join('')}</div>`;
 
 /* ---------- IMPOSTAZIONI ---------- */
+/* 1.8: orari abituali di carico, calcolati e correggibili */
+function schedaOrari(o) {
+  if (!o) return '';
+  const campo = (id, nome, x, min, max) => `<label class="campo"><span>${nome}</span><input type="time" id="${id}" min="${min}" max="${max}" step="900" value="${esc(x.scelto || '')}"></label>
+    <p class="tenue piccolo">${x.scelto ? 'Scelto da te. ' : ''}${x.auto ? 'Automatico: <b>' + esc(x.auto) + '</b>.' : 'Automatico: non ci sono ancora abbastanza carichi.'}</p>`;
+  return `<section class="scheda"><h2>Orari abituali</h2>
+    <p class="tenue">L'avviso parte mezz'ora prima di quando carichi di solito. Lascia vuoto per l'orario automatico.</p>
+    ${campo('oraMattina', 'Mattina', o.mattina, '07:00', '12:45')}${campo('oraSera', 'Sera', o.sera, '13:00', '20:45')}
+    <button class="btn primario" data-az="orari">Salva gli orari</button></section>`;
+}
+
 function paginaImpostazioni(v) {
   const io = S.io;
   const st = statoNotifiche();
@@ -1556,7 +1599,7 @@ function paginaImpostazioni(v) {
     <section class="scheda">
       <h2>I miei promemoria</h2>
       <label class="spunta"><input type="checkbox" id="prefProm" ${io.promemoria ? 'checked' : ''}> Promemoria del carico, la sera del mio turno</label>
-      <label class="campo"><span>A che ora (tra le 7:00 e le 20:45)</span><input type="time" id="prefOra" min="07:00" max="20:45" step="900" value="${esc(io.ora)}"></label>
+      <label class="campo"><span>${S.orari ? 'A che ora, se non c\'è ancora un orario abituale' : 'A che ora (tra le 7:00 e le 20:45)'}</span><input type="time" id="prefOra" min="07:00" max="20:45" step="900" value="${esc(io.ora)}"></label>
       <p class="tenue piccolo">Arriva solo se quel giorno nessuno ha ancora caricato.</p>
       <label class="spunta"><input type="checkbox" id="prefPre" ${io.preavviso ? 'checked' : ''}> Avvisami prima che inizi il mio turno</label>
       <label class="campo"><span>Quanti giorni prima</span><select id="prefGiorni">
@@ -1564,6 +1607,7 @@ function paginaImpostazioni(v) {
       <button class="btn primario" data-az="preferenze">Salva</button>
       <p class="tenue piccolo">Gli avvisi per tutta la casa (pellet in esaurimento, richieste di sostituzione) arrivano sempre.</p>
     </section>
+    ${schedaOrari(S.orari)}
     ${standalone() ? '' : `<section class="scheda"><h2>Installa l'app</h2>
       ${installPrompt ? '<button class="btn primario" data-az="installa">Metti l\'icona sulla schermata Home</button>'
         : '<p>In Chrome: menu ⋮ in alto a destra → «Installa app» oppure «Aggiungi a schermata Home».</p>'}</section>`}
@@ -2062,6 +2106,11 @@ const azioni = {
       promemoria: $('#prefProm').checked, ora,
       preavviso: $('#prefPre').checked, giorni: Number($('#prefGiorni').value)
     }, 'Promemoria salvati ✓');
+  },
+  async orari() {
+    const mattina = $('#oraMattina').value, sera = $('#oraSera').value;
+    if ((mattina && (mattina < '07:00' || mattina > '12:45')) || (sera && (sera < '13:00' || sera > '20:45'))) return toast('Mattina tra le 7:00 e le 12:45, sera tra le 13:00 e le 20:45.', 'avviso', 6000);
+    await azioneOnline('orari', { mattina, sera }, 'Orari salvati ✓');
   },
   async esci() {
     if (coda().length) return toast('Ci sono ancora carichi da inviare: aspetta di avere campo.', 'avviso', 5000);
