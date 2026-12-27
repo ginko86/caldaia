@@ -197,6 +197,14 @@ table.dati td:last-child{text-align:right;font-weight:650}
 .scelta.cinque button{height:52px;font-size:1.3rem}
 .scelta.tre button{font-size:1rem;height:64px;line-height:1.15}
 .scelta.tre button small{display:block;font-size:.75rem;font-weight:600;opacity:.8}
+.scelta.parti{grid-template-columns:repeat(3,1fr)}
+.scelta.parti button{height:64px}
+.scelta.parti button.larga{grid-column:1/-1;height:52px;font-size:1.05rem}
+/* 1.8.1: frazione con i numeri sovrapposti */
+.fraz,.campo .fraz{display:inline-flex;flex-direction:column;align-items:center;vertical-align:middle;line-height:1;font-size:.8em;font-weight:700;color:inherit;margin:0}
+.fraz i{font-style:normal;padding:0 .2em .1em}
+.fraz i+i{border-top:2px solid currentColor;padding:.12em .2em 0}
+.campo .scelta .fraz{font-size:1.25rem}
 .campo input.numero{font-size:2.2rem;font-weight:800;text-align:center;min-height:72px}
 .link-btn{background:none;border:0;color:var(--fuoco);font-weight:650;text-decoration:underline;padding:12px 2px 2px;cursor:pointer;width:100%;text-align:center}
 .errore-finestra{color:var(--errore);font-weight:650;min-height:1.2em;margin-top:6px}
@@ -326,7 +334,7 @@ ol.passi li{padding:5px 0}
  *       non entrano nel consumo; totali della stagione nella pagina Pellet.
  *  Nessun dato segreto qui dentro: la chiave privata resta nello script.
  * ===================================================================== */
-const APP_VER = '1.8';
+const APP_VER = '1.8.1';
 const MAX_TAG = 25;            // lunghezza massima di una destinazione scritta con "Altro"
 const TAG_VISIBILI = 6;        // oltre alle fisse, quanti tag recenti mostrare come pulsanti
 const MAX_PRELIEVO = 10;       // sacchi portati via scelti con i pulsanti (lo script ne accetta fino a 30)
@@ -606,6 +614,7 @@ function svuotaCoda() {
       const params = { id: op.id, quando: op.quando };
       if (op.sacchi != null) params.sacchi = op.sacchi;   // carico, prelievo e conta
       if (op.per) params.per = op.per;                     // prelievo: per chi
+      if (op.ultimo != null) params.ultimo = op.ultimo;    // 1.8.1: quanto è entrato dell'ultimo sacco
       if (op.nota) params.nota = op.nota;
       if (op.extra) Object.assign(params, op.extra);       // 1.6: azioni della pulizia
       let r;
@@ -648,7 +657,7 @@ function vista() {
     if (o.azione === 'carico') {
       v.sacchi.locale -= o.sacchi;
       const d = new Date(o.quando);
-      if (chiaveLocale(d) === oggi) v.carichiOggi.push({ ora: oraLocale(d), persona: o.chi, sacchi: o.sacchi, attesa: true, opId: o.id });
+      if (chiaveLocale(d) === oggi) v.carichiOggi.push({ ora: oraLocale(d), persona: o.chi, sacchi: o.sacchi, ultimo: o.ultimo, attesa: true, opId: o.id });
     } else if (o.azione === 'prelievo') {
       v.sacchi.locale -= o.sacchi;
       const t = (v.portatiVia = v.portatiVia || []).find(x => x.per === o.per);
@@ -799,15 +808,46 @@ function rigaEsterno(e, adesso) {
 }
 
 /* ---------- OGGI ---------- */
-/* 1.8: "Serbatoio pieno fino a circa…"; niente riga se l'ora è passata o la caldaia non è in funzione */
+/* 1.8.1: "Il pellet finisce verso… Carica entro…"; gli orari sono per difetto. Niente riga
+ * se lo script non lo sa o la caldaia non è in funzione. */
+const allOra = h => h === 0 ? 'mezzanotte' : h === 1 ? 'l\'1' : 'le ' + h;
+function quandoOra(t) {                       // mezzanotte è la fine del giorno prima
+  const d = new Date(t), h = d.getHours();
+  const tra = diffG(oggiK(), h === 0 ? addG(chiaveLocale(d), -1) : chiaveLocale(d));
+  return { ora: allOra(h), giorno: tra <= 0 ? 'oggi' : tra === 1 ? 'domani' : GGL[dk(addG(oggiK(), tra)).getUTCDay()] };
+}
+const oraIntera = t => Math.floor(t / 3600000) * 3600000;     // "entro le 12" dopo le 12 non ha senso
+function testoSerbatoio(s, adesso) {
+  if (adesso >= s.fine) return '<b>Il pellet risulta finito.</b>Carica appena puoi.';
+  const f = quandoOra(s.fine), l = quandoOra(s.limite);
+  return `<b>Il pellet finisce verso ${f.ora} di ${esc(f.giorno)}.</b>` + (adesso >= oraIntera(s.limite) ? 'Carica appena puoi.'
+    : `Carica entro ${l.ora}${l.giorno !== f.giorno ? ' di ' + esc(l.giorno) : ''}.`);
+}
 function rigaSerbatoio(v) {
   const s = v.serbatoio;
-  if (!s || !v.caldaiaAccesa || (v.pulizia && v.pulizia.semaforo && v.pulizia.semaforo !== 'verde')) return '';
-  if (new Date(s.giorno + 'T' + s.ora + ':00') <= new Date()) return '';
-  const oggi = oggiK(), tra = diffG(oggi, s.giorno);
-  const quando = tra === 0 ? 'oggi' : tra === 1 ? 'domani' : GGL[dk(s.giorno).getUTCDay()];
-  return `<div class="banner info"><span>🔥</span><div class="testo">Serbatoio pieno fino a circa le ${Number(s.ora.slice(0, 2))} di ${esc(quando)}</div></div>`;
+  if (!s || !s.fine || !v.caldaiaAccesa || (v.pulizia && v.pulizia.semaforo && v.pulizia.semaforo !== 'verde')) return '';
+  const adesso = Date.now();
+  if (adesso >= s.fine && adesso - statoOra > 15 * 60000) return '';   // dati vecchi: forse qualcuno ha già caricato
+  return `<div class="banner ${adesso >= oraIntera(s.limite) ? 'avviso' : 'info'}"><span>🔥</span><div class="testo">${testoSerbatoio(s, adesso)}</div></div>`;
 }
+
+/* ---------- 1.8.1: quanto è entrato dell'ultimo sacco ---------- */
+const NOME_PARTE = { 0.25: 'un quarto', 0.5: 'metà', 0.75: 'tre quarti' };
+const fraz = p => { const [n, d] = { 0.25: [1, 4], 0.5: [1, 2], 0.75: [3, 4] }[p]; return `<span class="fraz" role="img" aria-label="${NOME_PARTE[p]}"><i>${n}</i><i>${d}</i></span>`; };
+/* domanda uguale nella conferma del carico e nel carico dimenticato: "Tutto" sempre già scelto */
+function domandaUltimo() {
+  return `<div class="campo"><span>Quanto è entrato dell'ultimo sacco?</span>
+    <div class="scelta parti" data-gruppo="ultimo">
+      <button class="larga" data-valore="tutto" aria-pressed="true">Tutto, serbatoio pieno</button>
+      ${[0.25, 0.5, 0.75].map(p => `<button data-valore="${p}" aria-pressed="false" aria-label="${NOME_PARTE[p]}">${fraz(p)}</button>`).join('')}
+      <button class="larga" data-valore="spazio" aria-pressed="false">Tutto, ma c'è ancora spazio</button></div>
+    ${[0.25, 0.5, 0.75].map(p => `<p class="tenue piccolo nascosto" data-mostra-se="ultimo=${p}">Nel sacco resta ${fraz(1 - p)}: entra col prossimo carico, senza segnarlo.</p>`).join('')}</div>`;
+}
+/* il valore da spedire: niente campo se è entrato tutto */
+const parteUltimo = r => r.ultimo === 'spazio' ? { ultimo: 'spazio' } : NOME_PARTE[r.ultimo] ? { ultimo: Number(r.ultimo) } : {};
+/* negli elenchi: solo se diverso da "tutto" */
+const entratoUltimo = u => u === 'spazio' ? '<br><span class="tenue piccolo">c\'era ancora spazio</span>'
+  : NOME_PARTE[u] ? `<br><span class="tenue piccolo">dell'ultimo è entrato ${fraz(u)}</span>` : '';
 
 /* 1.8: quanti sacchi avanzano o mancano a fine stagione, sugli inverni passati */
 function schedaStagione(st) {
@@ -907,7 +947,7 @@ function paginaOggi(v) {
 
 function rigaCarico(c) {
   return `<li><span class="ora">${esc(c.ora)}</span>
-    <span class="cresce">${esc(c.persona)}${c.attesa ? '<br><span class="etic attesa">da inviare</span>' : ''}</span><b>${esc(sacchiTesto(c.sacchi))}</b>
+    <span class="cresce">${esc(c.persona)}${entratoUltimo(c.ultimo)}${c.attesa ? '<br><span class="etic attesa">da inviare</span>' : ''}</span><b>${esc(sacchiTesto(c.sacchi))}</b>
     ${c.attesa ? `<button class="btn mini pericolo" data-az="annullaCoda" data-id="${esc(c.opId)}">Annulla</button>` : ''}
     ${c.annullabile ? `<button class="btn mini pericolo" data-az="annullaCarico" data-id="${esc(c.id)}" data-n="${esc(c.sacchi)}" data-ora="${esc(c.ora)}">Annulla</button>` : ''}</li>`;
 }
@@ -1148,13 +1188,13 @@ function paginaPellet(v) {
     for (const o of inCoda.slice().reverse()) {
       const d = new Date(o.quando);
       h += `<li><span class="ora">${esc(oraLocale(d))}</span><span class="cresce">${esc(o.chi)} · ${esc(descrM(o.azione, o.per))}
-        ${chiaveLocale(d) !== oggiK() ? `<span class="tenue piccolo">(${esc(fmtG(chiaveLocale(d)))})</span>` : ''}<br><span class="etic attesa">da inviare</span></span>
+        ${chiaveLocale(d) !== oggiK() ? `<span class="tenue piccolo">(${esc(fmtG(chiaveLocale(d)))})</span>` : ''}${entratoUltimo(o.ultimo)}<br><span class="etic attesa">da inviare</span></span>
         <b>${esc(quanti(o.azione, o.azione === 'sbancalato' ? perPallet : o.sacchi))}</b>
         <button class="btn mini pericolo" data-az="annullaCoda" data-id="${esc(o.id)}">Annulla</button></li>`;
     }
     for (const m of mov) {
       if (m.giorno !== giorno) { giorno = m.giorno; h += `<li style="border-top:0;padding-bottom:0"><b class="tenue piccolo" style="text-transform:uppercase;letter-spacing:.04em">${esc(m.giorno === oggiK() ? 'oggi' : fmtG(m.giorno))}</b></li>`; }
-      h += `<li><span class="ora">${esc(m.ora)}</span><span class="cresce">${esc(m.persona)} · ${esc(descrM(m.tipo, m.per))}</span>
+      h += `<li><span class="ora">${esc(m.ora)}</span><span class="cresce">${esc(m.persona)} · ${esc(descrM(m.tipo, m.per))}${entratoUltimo(m.ultimo)}</span>
         <b>${esc(quanti(m.tipo, m.sacchi))}</b>
         ${m.annullabile ? `<button class="btn mini pericolo" data-az="annullaCarico" data-id="${esc(m.id)}" data-n="${esc(m.sacchi)}" data-ora="${esc(m.ora)}" data-per="${esc(m.per || '')}">Annulla</button>` : ''}</li>`;
     }
@@ -1661,8 +1701,9 @@ const azioni = {
     const resp = chiDeveCaricare(vista(), oggiK());
     const cortesia = resp && !isMio(resp)
       ? `<div class="banner info" style="margin:10px 0 0"><span>🔔</span><div class="testo">Avviseremo <b style="display:inline">${esc(resp)}</b> del carico di cortesia.</div></div>` : '';
-    if (!(await chiedi({ titolo: 'Hai caricato ' + sacchiTesto(n) + '?', testo: 'Lo registro a nome di ' + S.io.nome + ', adesso.', html: cortesia, si: 'Sì, registra' }))) return;
-    const op = { id: uuid(), azione: 'carico', sacchi: n, quando: new Date().toISOString(), codice: codice(), chi: S.io.nome };
+    const r = await chiedi({ titolo: 'Hai caricato ' + sacchiTesto(n) + '?', testo: 'Lo registro a nome di ' + S.io.nome + ', adesso.', html: domandaUltimo() + cortesia, si: 'Sì, registra' });
+    if (!r) return;
+    const op = { id: uuid(), azione: 'carico', sacchi: n, ...parteUltimo(r), quando: new Date().toISOString(), codice: codice(), chi: S.io.nome };
     toast('Salvato, lo sto inviando…');
     await accoda(op);
     if (coda().some(o => o.id === op.id)) toast('Niente campo: il carico è salvato sul telefono e partirà da solo appena possibile.', 'avviso', 6500);
@@ -1726,6 +1767,7 @@ const azioni = {
           <input type="time" data-campo="ora" value="${scelto === 0 ? oraLocale(new Date(adesso - 30 * 60000)) : '19:00'}"></label>
         <div class="campo"><span>Quanti sacchi</span>
           <div class="scelta" data-gruppo="sacchi">${[1, 2, 3, 4, 5, 6].map(n => `<button data-valore="${n}" aria-pressed="${n === ui.sacchi}">${n}</button>`).join('')}</div></div>
+        ${domandaUltimo()}
         <p class="tenue piccolo">Viene registrato a nome di ${esc(S.io.nome)}, nel giorno e all'ora che scegli.</p>`,
       si: 'Registra',
       valida: v => {
@@ -1738,7 +1780,7 @@ const azioni = {
     });
     if (!r) return;
     const [y, mo, d] = r.giorno.split('-').map(Number), [hh, mm] = r.ora.split(':').map(Number);
-    const op = { id: uuid(), azione: 'carico', sacchi: Number(r.sacchi), quando: new Date(y, mo - 1, d, hh, mm).toISOString(),
+    const op = { id: uuid(), azione: 'carico', sacchi: Number(r.sacchi), ...parteUltimo(r), quando: new Date(y, mo - 1, d, hh, mm).toISOString(),
       codice: codice(), chi: S.io.nome, nota: 'registrato in ritardo' };
     await accoda(op);
     if (coda().some(o => o.id === op.id)) toast('Niente campo: salvato sul telefono, partirà da solo.', 'avviso', 6000);
